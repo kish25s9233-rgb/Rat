@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>쥐잡기 게임</title>
+  <style>
+    :root{--bg:#fff;--hole:#111;--btn:#111;--btn-txt:#fff}
+    html,body{height:100%;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,'Noto Sans KR',sans-serif;background:var(--bg);-webkit-tap-highlight-color:transparent}
+    .wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;overflow:hidden}
+    /* 화면 중심보다 살짝 아래에 위치 */
+    .play-area{width:100%;max-width:540px;height:70vh;min-height:420px;display:flex;align-items:center;justify-content:center;position:relative}
+    .hole{
+      width:40vmin;max-width:220px;height:40vmin;max-height:220px;border-radius:50%;background:radial-gradient(circle at 35% 30%, #111 0%, #000 35%, #000 100%);box-shadow:0 14px 30px rgba(0,0,0,0.25) inset;position:relative;transform:translateY(10%);
+      display:flex;align-items:flex-end;justify-content:center;overflow:visible
+    }
+    /* 작은 검은 구멍 효과 (중심의 까만 구멍) */
+    .hole::after{content:'';position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);width:46%;height:26%;background:linear-gradient(#000,#222);border-radius:50%}
+
+    .hud{position:absolute;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+    .score, .lives{background:rgba(255,255,255,0.8);backdrop-filter:blur(6px);padding:6px 10px;border-radius:10px;font-weight:600;pointer-events:auto}
+
+    .start-wrap{position:absolute;bottom:6%;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px}
+    .btn-start{appearance:none;border:0;padding:12px 20px;border-radius:24px;background:var(--btn);color:var(--btn-txt);font-size:16px;font-weight:700;box-shadow:0 6px 14px rgba(0,0,0,0.18)}
+    .btn-start[disabled]{opacity:0.5}
+
+    /* 쥐 스타일 */
+    .rat{position:absolute;bottom:18%;width:18vmin;max-width:120px;height:18vmin;max-height:120px;border-radius:50%;background:#6b4f3f;display:flex;align-items:center;justify-content:center;transform:translateY(120%);touch-action:none}
+    .rat .eye{position:absolute;left:62%;top:30%;width:10%;height:10%;background:#fff;border-radius:50%}
+    .rat .tail{position:absolute;right:-18%;bottom:18%;width:40%;height:10%;border-radius:50px;transform-origin:left center;background:#553b2c}
+
+    /* pop animation controlled via inline style for duration and translate */
+    .pop{transition:transform cubic-bezier(.15,.9,.27,1),opacity 120ms;opacity:1}
+    .hide{opacity:0}
+
+    /* simple game over overlay */
+    .overlay{position:fixed;left:0;top:0;right:0;bottom:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.45);z-index:40}
+    .overlay.show{display:flex}
+    .panel{background:#fff;padding:18px;border-radius:12px;min-width:260px;text-align:center}
+    .panel h2{margin:0 0 10px}
+
+    /* small responsive tweaks */
+    @media (max-width:420px){
+      .hole{width:56vmin;height:56vmin}
+      .rat{width:22vmin;height:22vmin}
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hud">
+      <div class="score">점수: <span id="score">0</span></div>
+      <div class="lives">목숨: <span id="lives">3</span></div>
+    </div>
+
+    <div class="play-area">
+      <div class="hole" id="hole" aria-hidden="true"></div>
+    </div>
+
+    <div class="start-wrap">
+      <button id="startBtn" class="btn-start">시작</button>
+      <div style="font-size:12px;color:#222;opacity:0.7">쥐를 터치해서 잡으세요</div>
+    </div>
+  </div>
+
+  <div class="overlay" id="overlay">
+    <div class="panel">
+      <h2>게임 오버</h2>
+      <p>점수: <strong id="finalScore">0</strong></p>
+      <button id="replayBtn" class="btn-start">다시하기</button>
+    </div>
+  </div>
+
+  <script>
+    // 모바일 우선 터치 이벤트와 마우스 이벤트 모두 지원
+    const startBtn = document.getElementById('startBtn');
+    const replayBtn = document.getElementById('replayBtn');
+    const hole = document.getElementById('hole');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const overlay = document.getElementById('overlay');
+    const finalScore = document.getElementById('finalScore');
+
+    let score = 0;
+    let lives = 3;
+    let running = false;
+    let spawnTimer = null;
+    let lastSpawn = 0;
+    let startTime = 0;
+
+    // difficulty parameters (간격은 초단위)
+    let intervalMin = 1.0; // 초기 랜덤 최소
+    let intervalMax = 3.0; // 초기 랜덤 최대
+    const difficultyStepEvery = 4.0; // 4초마다
+    const intervalDecrease = 0.5; // 0.5초씩 감소
+    const minIntervalLimit = 0.35; // 최저 간격 제한
+
+    // rat settings
+    const basePopDuration = 700; // ms: 올라오는 시간 (짧으면 더 빠르게)
+    const minPopDuration = 250;
+
+    function rand(min, max){ return Math.random()*(max-min)+min }
+
+    function updateHUD(){ scoreEl.textContent = score; livesEl.textContent = lives }
+
+    function spawnRat(){
+      if(!running) return;
+      const now = performance.now();
+      const elapsed = (now - startTime)/1000;
+
+      // 난이도 조절: 4초마다 간격 감소
+      const steps = Math.floor(elapsed / difficultyStepEvery);
+      const curMin = Math.max(minIntervalLimit, intervalMin - steps*intervalDecrease);
+      const curMax = Math.max(curMin, intervalMax - steps*intervalDecrease);
+
+      // pop duration 빠르게 만들기 (elapsed 영향을 받음)
+      const popDuration = Math.max(minPopDuration, basePopDuration - Math.floor(elapsed/2)*60);
+
+      // create element
+      const rat = document.createElement('div');
+      rat.className = 'rat pop';
+      rat.style.transitionDuration = popDuration + 'ms';
+      // small visual tweaks
+      rat.innerHTML = '<div class="eye"></div><div class="tail"></div>';
+
+      // place on hole center, but slightly random left/right within hole
+      const holeRect = hole.getBoundingClientRect();
+      const parentRect = hole.parentElement.getBoundingClientRect();
+      const centerX = holeRect.left + holeRect.width/2 - parentRect.left;
+      const centerY = holeRect.top + holeRect.height/2 - parentRect.top;
+      rat.style.left = (centerX - (holeRect.width*0.5)/2 + rand(-holeRect.width*0.08, holeRect.width*0.08)) + 'px';
+      rat.style.bottom = '18%';
+      rat.style.opacity = '0';
+
+      hole.parentElement.appendChild(rat);
+
+      // show (translateY from 120% to -10%) to simulate 튀어나오는 효과
+      // small timeout to allow insertion
+      requestAnimationFrame(()=>{
+        rat.style.transform = 'translateY(-10%) scale(1)';
+        rat.style.opacity = '1';
+      });
+
+      let popped = true;
+      // after some time hide the rat (player missed)
+      const visibleTime = popDuration + 800; // visible window
+      const hideTimeout = setTimeout(()=>{
+        if(!popped) return;
+        popped = false;
+        // miss!
+        rat.classList.add('hide');
+        loseLife();
+        setTimeout(()=>{ rat.remove() }, 250);
+      }, visibleTime);
+
+      // touch/click handler
+      function onHit(e){
+        e.stopPropagation();
+        if(!popped) return;
+        popped = false;
+        clearTimeout(hideTimeout);
+        // hit animation
+        score += 1;
+        updateHUD();
+        rat.style.transform = 'translateY(140%) scale(0.6)';
+        rat.style.opacity = '0';
+        rat.removeEventListener('pointerdown', onHit);
+        setTimeout(()=>{ if(rat.parentElement) rat.remove() }, 220);
+      }
+
+      rat.addEventListener('pointerdown', onHit, {passive:true});
+
+      // schedule next spawn
+      const nextInterval = rand(curMin, curMax)*1000;
+      spawnTimer = setTimeout(spawnRat, nextInterval);
+    }
+
+    function loseLife(){
+      lives -= 1;
+      updateHUD();
+      if(lives <= 0){ endGame() }
+    }
+
+    function startGame(){
+      // reset
+      score = 0; lives = 3; updateHUD();
+      running = true;
+      startTime = performance.now();
+      // clear existing rats
+      document.querySelectorAll('.rat').forEach(r=>r.remove());
+      overlay.classList.remove('show');
+      startBtn.disabled = true;
+      // initial spawn after small delay
+      const initial = rand(intervalMin, intervalMax)*1000;
+      spawnTimer = setTimeout(spawnRat, initial);
+    }
+
+    function endGame(){
+      running = false;
+      startBtn.disabled = false;
+      clearTimeout(spawnTimer);
+      // remove remaining rats
+      document.querySelectorAll('.rat').forEach(r=>r.remove());
+      finalScore.textContent = score;
+      overlay.classList.add('show');
+    }
+
+    // replay
+    replayBtn.addEventListener('click', ()=>{
+      overlay.classList.remove('show');
+      startGame();
+    });
+
+    startBtn.addEventListener('click', ()=>{
+      if(running) return;
+      startGame();
+    });
+
+    // prevent scroll while touching game
+    document.body.addEventListener('touchmove', function(e){ if(running) e.preventDefault(); }, {passive:false});
+
+    // keyboard support for desktop testing
+    window.addEventListener('keydown', (e)=>{ if(e.key===' '){ e.preventDefault(); if(!running) startGame(); } });
+
+    // initialize hud
+    updateHUD();
+  </script>
+</body>
+</html>
